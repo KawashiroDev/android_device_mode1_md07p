@@ -53,7 +53,13 @@ revert() {  # <project dir> <patch>
     fi
 }
 
-for entry in "${patches[@]}"; do
+# Revert newest first: later patches to a project build on earlier ones (FMRadio 0002 on 0001)
+order=("${patches[@]}")
+if [ "$mode" = revert ]; then
+    order=()
+    for ((i=${#patches[@]}-1; i>=0; i--)); do order+=("${patches[i]}"); done
+fi
+for entry in "${order[@]}"; do
     read -r project patch <<<"$entry"
     "$mode" "$project" "$here/$patch"
 done
