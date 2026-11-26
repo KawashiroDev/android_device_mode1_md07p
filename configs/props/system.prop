@@ -77,7 +77,10 @@ ro.fm.seek_space=1
 ro.fm.max_scan_num=40
 ro.fm.seek_lev=4
 ro.fm.scan_sort=0
-ro.fm.short_ana_sup=0
+# 1 = allow playing without headphones (patches/packages_apps_FMRadio-0002): FMRadio drops its
+# "plug in headphones" gate and switches the MT6631 to the short (internal) antenna input whenever
+# no headset is plugged in (headset cable otherwise). Also enables FMR_ana_switch in the JNI.
+ro.fm.short_ana_sup=1
 ro.fm.rssi_th_l2=-102
 ro.fm.fake_chans=0
 

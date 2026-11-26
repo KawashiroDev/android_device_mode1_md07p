@@ -23,6 +23,7 @@ done
 # <project dir> <patch>
 patches=(
     "packages/apps/FMRadio packages_apps_FMRadio-0001-band-from-props.patch"
+    "packages/apps/FMRadio packages_apps_FMRadio-0002-rds-pty-clock-signal-manual-tune-no-headset.patch"
     "frameworks/opt/telephony frameworks_opt_telephony-0001-trust-IMS-voice-over-Wi-Fi-for-service-state.patch"
     "prebuilts/openeuicc-deps prebuilts_openeuicc-deps-0001-build-against-sdk-current.patch"
     "bionic bionic-0001-posix_spawn-CLOEXEC_DEFAULT-fallback-for-pre-5.11-kernels.patch"

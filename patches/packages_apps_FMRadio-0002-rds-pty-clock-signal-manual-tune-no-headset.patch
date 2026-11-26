@@ -1,0 +1,882 @@
+diff --git a/jni/fmr/libfm_jni.cpp b/jni/fmr/libfm_jni.cpp
+index 8e759e5..2f9f6cc 100644
+--- a/jni/fmr/libfm_jni.cpp
++++ b/jni/fmr/libfm_jni.cpp
+@@ -15,6 +15,7 @@
+  */
+ 
+ #include <jni.h>
++#include <sys/ioctl.h>
+ #include "fmr.h"
+ 
+ #ifdef LOG_TAG
+@@ -194,6 +195,48 @@ jbyteArray getLrText(JNIEnv *env, jobject thiz __unused)
+     return LastRadioText;
+ }
+ 
++jint readRssi(JNIEnv *env __unused, jobject thiz __unused)
++{
++    // Driver converts the chip reading to dBm ("rssi:%d, dBm:%d" in the .ko)
++    int32_t rssi = 0;
++    if (fmr_data.fd < 0 || ioctl(fmr_data.fd, FM_IOCTL_GETRSSI, &rssi) < 0) {
++        LOGE("%s, ioctl failed\n", __func__);
++        return -1000;
++    }
++    return rssi;
++}
++
++jint readStereo(JNIEnv *env __unused, jobject thiz __unused)
++{
++    // Raw stereo-pilot status from the driver; nonzero = stereo
++    uint16_t ms = 0;
++    if (fmr_data.fd < 0 || ioctl(fmr_data.fd, FM_IOCTL_GETMONOSTERO, &ms) < 0) {
++        LOGE("%s, ioctl failed\n", __func__);
++        return -1;
++    }
++    return ms;
++}
++
++jintArray getRdsInfo(JNIEnv *env, jobject thiz __unused)
++{
++    // Snapshot of the last RDS read (fmr_data.rds is filled by readRds):
++    // {PTY, year, month, day, hour, minute, offset sign (1 = negative),
++    //  offset in half hours, PI}. Clock fields are UTC as sent in group 4A.
++    const RDSData_Struct *rds = &fmr_data.rds;
++    jint info[9] = {
++        rds->PTY,
++        rds->CT.Year, rds->CT.Month, rds->CT.Day,
++        rds->CT.Hour, rds->CT.Minute,
++        rds->CT.Local_Time_offset_signbit, rds->CT.Local_Time_offset_half_hour,
++        rds->PI,
++    };
++    jintArray arr = env->NewIntArray(9);
++    if (arr != NULL) {
++        env->SetIntArrayRegion(arr, 0, 9, info);
++    }
++    return arr;
++}
++
+ jshort activeAf(JNIEnv *env __unused, jobject thiz __unused)
+ {
+     int ret = 0;
+@@ -347,6 +390,9 @@ static JNINativeMethod methodsRx[] = {
+     {"getPs",     "()[B", (void*)getPs  },  //12
+     {"getLrText", "()[B", (void*)getLrText}, //13
+     {"activeAf",  "()S", (void*)activeAf},   //14
++    {"getRdsInfo", "()[I", (void*)getRdsInfo},
++    {"readRssi",  "()I", (void*)readRssi},
++    {"readStereo", "()I", (void*)readStereo},
+     {"setMute",	"(Z)I", (void*)setMute},  //15
+     {"isRdsSupport",	"()I", (void*)isRdsSupport},  //16
+     {"switchAntenna", "(I)I", (void*)switchAntenna}, //17
+diff --git a/res/layout/main_header.xml b/res/layout/main_header.xml
+index a077e3a..7d85256 100644
+--- a/res/layout/main_header.xml
++++ b/res/layout/main_header.xml
+@@ -80,6 +80,23 @@
+                 android:textColor="@color/white_color"
+                 android:textSize="@dimen/station_name_size" />
+ 
++            <!-- Programme type, RDS clock, stereo/mono and signal strength;
++                 FmScroller keeps it level with station_name -->
++            <TextView
++                android:id="@+id/station_info"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:layout_alignParentRight="true"
++                android:layout_alignParentTop="true"
++                android:alpha="0.7"
++                android:ellipsize="end"
++                android:fontFeatureSettings="tnum"
++                android:gravity="right"
++                android:paddingRight="16dip"
++                android:singleLine="true"
++                android:textColor="@color/white_color"
++                android:textSize="@dimen/station_rds_size" />
++
+             <TextView
+                 android:id="@+id/station_rds"
+                 android:layout_width="wrap_content"
+diff --git a/res/menu/fm_action_bar.xml b/res/menu/fm_action_bar.xml
+index 492ad66..ae5bec9 100644
+--- a/res/menu/fm_action_bar.xml
++++ b/res/menu/fm_action_bar.xml
+@@ -34,6 +34,10 @@
+                     android:enabled="true"/>
+           </menu>
+     </item>
++    <item
++        android:id="@+id/fm_enter_frequency"
++        android:showAsAction ="never"
++        android:title="@string/enter_frequency" />
+     <item
+         android:id="@+id/fm_start_record"
+         android:showAsAction ="never"
+diff --git a/res/values/fm_info_strings.xml b/res/values/fm_info_strings.xml
+new file mode 100644
+index 0000000..4a5b6b2
+--- /dev/null
++++ b/res/values/fm_info_strings.xml
+@@ -0,0 +1,102 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     Copyright (C) 2026 The LineageOS Project
++
++     Licensed under the Apache License, Version 2.0 (the "License");
++     you may not use this file except in compliance with the License.
++     You may obtain a copy of the License at
++
++          http://www.apache.org/licenses/LICENSE-2.0
++
++     Unless required by applicable law or agreed to in writing, software
++     distributed under the License is distributed on an "AS IS" BASIS,
++     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++     See the License for the specific language governing permissions and
++     limitations under the License.
++-->
++<resources>
++    <!-- Signal info line -->
++    <string name="signal_stereo">Stereo</string>
++    <string name="signal_mono">Mono</string>
++    <string name="signal_dbm"><xliff:g id="dbm" xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">%1$d</xliff:g> dBm</string>
++    <string name="signal_info_separator" translatable="false">" · "</string>
++
++    <!-- Manual frequency entry -->
++    <string name="enter_frequency">Enter frequency</string>
++    <string name="enter_frequency_hint">MHz, e.g. 98.5</string>
++    <string name="enter_frequency_range">Range <xliff:g id="low" xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">%1$s</xliff:g>–<xliff:g id="high" xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">%2$s</xliff:g> MHz</string>
++    <string name="enter_frequency_invalid">Enter a frequency between <xliff:g id="low" xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">%1$s</xliff:g> and <xliff:g id="high" xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">%2$s</xliff:g> MHz</string>
++    <string name="enter_frequency_tune">Tune</string>
++
++    <!-- RDS programme types (EN 50067), index = PTY code -->
++    <string-array name="rds_pty_names">
++        <item></item>
++        <item>News</item>
++        <item>Current affairs</item>
++        <item>Information</item>
++        <item>Sport</item>
++        <item>Education</item>
++        <item>Drama</item>
++        <item>Culture</item>
++        <item>Science</item>
++        <item>Varied</item>
++        <item>Pop music</item>
++        <item>Rock music</item>
++        <item>Easy listening</item>
++        <item>Light classical</item>
++        <item>Serious classical</item>
++        <item>Other music</item>
++        <item>Weather</item>
++        <item>Finance</item>
++        <item>Children\'s programmes</item>
++        <item>Social affairs</item>
++        <item>Religion</item>
++        <item>Phone-in</item>
++        <item>Travel</item>
++        <item>Leisure</item>
++        <item>Jazz music</item>
++        <item>Country music</item>
++        <item>National music</item>
++        <item>Oldies music</item>
++        <item>Folk music</item>
++        <item>Documentary</item>
++        <item>Alarm test</item>
++        <item>Alarm</item>
++    </string-array>
++
++    <!-- RBDS programme types (North America), index = PTY code -->
++    <string-array name="rbds_pty_names">
++        <item></item>
++        <item>News</item>
++        <item>Information</item>
++        <item>Sports</item>
++        <item>Talk</item>
++        <item>Rock</item>
++        <item>Classic rock</item>
++        <item>Adult hits</item>
++        <item>Soft rock</item>
++        <item>Top 40</item>
++        <item>Country</item>
++        <item>Oldies</item>
++        <item>Soft</item>
++        <item>Nostalgia</item>
++        <item>Jazz</item>
++        <item>Classical</item>
++        <item>Rhythm and blues</item>
++        <item>Soft rhythm and blues</item>
++        <item>Language</item>
++        <item>Religious music</item>
++        <item>Religious talk</item>
++        <item>Personality</item>
++        <item>Public</item>
++        <item>College</item>
++        <item>Spanish talk</item>
++        <item>Spanish music</item>
++        <item>Hip hop</item>
++        <item></item>
++        <item></item>
++        <item>Weather</item>
++        <item>Emergency test</item>
++        <item>Emergency</item>
++    </string-array>
++</resources>
+diff --git a/src/com/android/fmradio/FmListener.java b/src/com/android/fmradio/FmListener.java
+index e060c52..d899416 100644
+--- a/src/com/android/fmradio/FmListener.java
++++ b/src/com/android/fmradio/FmListener.java
+@@ -47,6 +47,9 @@ public interface FmListener {
+     // FM Record state changed
+     int LISTEN_SPEAKER_MODE_CHANGED = 0x00101000; // 1052672
+ 
++    // Signal strength, stereo, RDS programme type or clock changed
++    int LISTEN_SIGNAL_INFO_CHANGED = 0x00101001;
++
+     // Bundle keys
+     String SWITCH_ANTENNA_VALUE = "switch_antenna_value";
+     String CALLBACK_FLAG = "callback_flag";
+@@ -59,6 +62,10 @@ public interface FmListener {
+     String KEY_RDS_STATION = "key_rds_station";
+     String KEY_PS_INFO = "key_ps_info";
+     String KEY_RT_INFO = "key_rt_info";
++    String KEY_RSSI = "key_rssi";
++    String KEY_STEREO = "key_stereo";
++    String KEY_PTY = "key_pty";
++    String KEY_RDS_CLOCK = "key_rds_clock";
+     String KEY_STATION_NUM = "key_station_num";
+ 
+     // Audio focus related
+diff --git a/src/com/android/fmradio/FmMainActivity.java b/src/com/android/fmradio/FmMainActivity.java
+index 0fab6ec..f7dea6e 100644
+--- a/src/com/android/fmradio/FmMainActivity.java
++++ b/src/com/android/fmradio/FmMainActivity.java
+@@ -22,6 +22,7 @@ import java.util.List;
+ 
+ import android.Manifest;
+ import android.app.Activity;
++import android.app.AlertDialog;
+ import android.app.FragmentManager;
+ import android.content.ActivityNotFoundException;
+ import android.content.ComponentName;
+@@ -39,6 +40,7 @@ import android.os.Bundle;
+ import android.os.Handler;
+ import android.os.IBinder;
+ import android.os.Message;
++import android.text.InputType;
+ import android.text.TextUtils;
+ import android.util.Log;
+ import android.view.Menu;
+@@ -46,6 +48,9 @@ import android.view.MenuInflater;
+ import android.view.MenuItem;
+ import android.view.View;
+ import android.view.ViewConfiguration;
++import android.view.WindowManager;
++import android.view.inputmethod.EditorInfo;
++import android.widget.EditText;
+ import android.view.animation.Animation;
+ import android.view.animation.Animation.AnimationListener;
+ import android.view.animation.AnimationUtils;
+@@ -91,6 +96,11 @@ public class FmMainActivity extends Activity implements FmFavoriteEditDialog.Edi
+     // RDS text view
+     private TextView mTextRds = null;
+ 
++    // PTY, RDS clock, stereo/mono and signal strength
++    private TextView mTextStationInfo = null;
++    private String[] mPtyNames = null;
++    private MenuItem mMenuItemEnterFrequency = null;
++
+     private TextView mActionBarTitle = null;
+ 
+     private TextView mNoEarPhoneTxt = null;
+@@ -326,6 +336,10 @@ public class FmMainActivity extends Activity implements FmFavoriteEditDialog.Edi
+                     mTextRds.setText(rtString);
+                     break;
+ 
++                case FmListener.LISTEN_SIGNAL_INFO_CHANGED:
++                    showSignalInfo(msg.getData());
++                    break;
++
+                 case FmListener.LISTEN_SPEAKER_MODE_CHANGED:
+                     bundle = msg.getData();
+                     boolean isSpeakerMode = bundle.getBoolean(FmListener.KEY_IS_SPEAKER_MODE);
+@@ -363,6 +377,7 @@ public class FmMainActivity extends Activity implements FmFavoriteEditDialog.Edi
+             }
+ 
+             mService.registerFmRadioListener(mFmRadioListener);
++            showSignalInfo(mService.getSignalInfo());
+             mService.setFmMainActivityForeground(mIsActivityForeground);
+             if (FmRecorder.STATE_RECORDING != mService.getRecorderState()) {
+                 mService.removeNotification();
+@@ -756,6 +771,7 @@ public class FmMainActivity extends Activity implements FmFavoriteEditDialog.Edi
+         mMenuItemHeadset = menu.findItem(R.id.fm_headset);
+         mMenuItemStartRecord = menu.findItem(R.id.fm_start_record);
+         mMenuItemRecordList = menu.findItem(R.id.fm_record_list);
++        mMenuItemEnterFrequency = menu.findItem(R.id.fm_enter_frequency);
+         return true;
+     }
+ 
+@@ -819,6 +835,10 @@ public class FmMainActivity extends Activity implements FmFavoriteEditDialog.Edi
+                 invalidateOptionsMenu();
+                 break;
+ 
++            case R.id.fm_enter_frequency:
++                showEnterFrequencyDialog();
++                break;
++
+             case R.id.fm_start_record:
+                 Intent recordIntent = new Intent(this, FmRecordActivity.class);
+                 recordIntent.putExtra(FmStation.CURRENT_STATION, mCurrentStation);
+@@ -1017,6 +1037,104 @@ public class FmMainActivity extends Activity implements FmFavoriteEditDialog.Edi
+         mService.seekStationAsync(FmUtils.computeFrequency(station), direction);
+     }
+ 
++    /**
++     * Show "Pop music · 14:32 · Stereo · -62 dBm"; parts that are unknown
++     * (no RDS, no clock yet, not playing) are left out.
++     */
++    private void showSignalInfo(Bundle bundle) {
++        if (mTextStationInfo == null || bundle == null) {
++            return;
++        }
++        String sep = getString(R.string.signal_info_separator);
++        StringBuilder sb = new StringBuilder();
++        int pty = bundle.getInt(FmListener.KEY_PTY, 0);
++        if (mPtyNames != null && pty > 0 && pty < mPtyNames.length
++                && !TextUtils.isEmpty(mPtyNames[pty])) {
++            sb.append(mPtyNames[pty]);
++        }
++        String clock = bundle.getString(FmListener.KEY_RDS_CLOCK);
++        if (!TextUtils.isEmpty(clock)) {
++            if (sb.length() > 0) sb.append(sep);
++            sb.append(clock);
++        }
++        int stereo = bundle.getInt(FmListener.KEY_STEREO, -1);
++        if (stereo >= 0) {
++            if (sb.length() > 0) sb.append(sep);
++            sb.append(getString(stereo > 0 ? R.string.signal_stereo : R.string.signal_mono));
++        }
++        int rssi = bundle.getInt(FmListener.KEY_RSSI, FmService.RSSI_UNKNOWN);
++        if (rssi != FmService.RSSI_UNKNOWN) {
++            if (sb.length() > 0) sb.append(sep);
++            sb.append(getString(R.string.signal_dbm, rssi));
++        }
++        mTextStationInfo.setText(sb.toString());
++    }
++
++    /**
++     * Ask for a frequency in MHz and tune to it (rounded to 0.1 MHz).
++     */
++    private void showEnterFrequencyDialog() {
++        final String low = FmUtils.formatStation(FmUtils.getLowestStation());
++        final String high = FmUtils.formatStation(FmUtils.getHighestStation());
++        final EditText input = new EditText(this);
++        input.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
++        input.setKeyListener(android.text.method.DigitsKeyListener.getInstance("0123456789.,"));
++        input.setHint(R.string.enter_frequency_hint);
++        input.setSingleLine(true);
++        input.setImeOptions(EditorInfo.IME_ACTION_DONE);
++        input.setText(FmUtils.formatStation(mCurrentStation));
++        input.selectAll();
++        int pad = (int) (24 * getResources().getDisplayMetrics().density);
++        LinearLayout container = new LinearLayout(this);
++        container.setPadding(pad, pad / 2, pad, 0);
++        container.addView(input, new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++
++        final AlertDialog dialog = new AlertDialog.Builder(this)
++                .setTitle(R.string.enter_frequency)
++                .setMessage(getString(R.string.enter_frequency_range, low, high))
++                .setView(container)
++                .setPositiveButton(R.string.enter_frequency_tune, null)
++                .setNegativeButton(android.R.string.cancel, null)
++                .create();
++        final Runnable submit = new Runnable() {
++            @Override
++            public void run() {
++                int station = -1;
++                try {
++                    float mhz = Float.parseFloat(
++                            input.getText().toString().trim().replace(',', '.'));
++                    station = Math.round(mhz * 10);
++                } catch (NumberFormatException e) {
++                    // falls through to the error below
++                }
++                if (!FmUtils.isValidStation(station)) {
++                    input.setError(getString(R.string.enter_frequency_invalid, low, high));
++                    return;
++                }
++                dialog.dismiss();
++                if (mService == null || mService.getPowerStatus() != FmService.POWER_UP) {
++                    return;
++                }
++                if (station != mCurrentStation) {
++                    tuneStation(station);
++                }
++            }
++        };
++        input.setOnEditorActionListener((v, actionId, event) -> {
++            if (actionId == EditorInfo.IME_ACTION_DONE) {
++                submit.run();
++                return true;
++            }
++            return false;
++        });
++        dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
++                .setOnClickListener(v -> submit.run()));
++        dialog.getWindow().setSoftInputMode(
++                WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
++        dialog.show();
++    }
++
+     private void refreshImageButton(boolean enabled) {
+         mButtonDecrease.setEnabled(enabled);
+         mButtonPrevStation.setEnabled(enabled);
+@@ -1054,6 +1172,9 @@ public class FmMainActivity extends Activity implements FmFavoriteEditDialog.Edi
+         if (null != mMenuItemStationlList) {
+             mMenuItemStartRecord.setEnabled(enabled);
+         }
++        if (null != mMenuItemEnterFrequency) {
++            mMenuItemEnterFrequency.setEnabled(enabled);
++        }
+     }
+ 
+     /**
+@@ -1147,6 +1268,12 @@ public class FmMainActivity extends Activity implements FmFavoriteEditDialog.Edi
+ 
+     private void initUiComponent() {
+         mTextRds = (TextView) findViewById(R.id.station_rds);
++        mTextStationInfo = (TextView) findViewById(R.id.station_info);
++        // RBDS programme type names in North America, RDS elsewhere
++        String country = java.util.Locale.getDefault().getCountry();
++        mPtyNames = getResources().getStringArray(
++                "US".equals(country) || "CA".equals(country) || "MX".equals(country)
++                        ? R.array.rbds_pty_names : R.array.rds_pty_names);
+         mTextStationValue = (TextView) findViewById(R.id.station_value);
+         mButtonAddToFavorite = (ImageButton) findViewById(R.id.button_add_to_favorite);
+         mTextStationName = (TextView) findViewById(R.id.station_name);
+diff --git a/src/com/android/fmradio/FmNative.java b/src/com/android/fmradio/FmNative.java
+index 5c019ae..00736b7 100644
+--- a/src/com/android/fmradio/FmNative.java
++++ b/src/com/android/fmradio/FmNative.java
+@@ -127,6 +127,25 @@ public class FmNative {
+      */
+     static native short activeAf();
+ 
++    /**
++     * Last decoded RDS values: {PTY, year, month, day, hour, minute,
++     * offset sign (1 = negative), offset half hours, PI}. Clock is UTC.
++     * Only meaningful after readRds() reported events.
++     *
++     * @return int array, or null on allocation failure
++     */
++    static native int[] getRdsInfo();
++
++    /**
++     * Current signal strength in dBm, or -1000 on error
++     */
++    static native int readRssi();
++
++    /**
++     * Stereo pilot status: >0 stereo, 0 mono, <0 error
++     */
++    static native int readStereo();
++
+     /**
+      * Mute or unmute FM voice
+      *
+@@ -153,7 +172,6 @@ public class FmNative {
+     static native int switchAntenna(int antenna);
+ 
+     // Method declarations for MTK libfmjni, needed for registerNativeMethods
+-    static native int readRssi();
+     static native boolean stereoMono();
+     static native boolean setStereoMono(boolean b);
+     static native short readCapArray();
+diff --git a/src/com/android/fmradio/FmService.java b/src/com/android/fmradio/FmService.java
+index 4025310..1b1d7b0 100644
+--- a/src/com/android/fmradio/FmService.java
++++ b/src/com/android/fmradio/FmService.java
+@@ -99,6 +99,12 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
+     private static final int RDS_EVENT_LAST_RADIOTEXT = 0x0040;
+     // AF
+     private static final int RDS_EVENT_AF = 0x0080;
++    // CT (clock time, group 4A)
++    private static final int RDS_EVENT_UTCDATETIME = 0x0010;
++    private static final int RDS_EVENT_LOCDATETIME = 0x0020;
++
++    // Signal info: RSSI value meaning "unknown"
++    public static final int RSSI_UNKNOWN = Integer.MIN_VALUE;
+ 
+     // Headset
+     private static final int HEADSET_PLUG_IN = 1;
+@@ -228,6 +234,23 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
+     private Thread mRdsThread = null;
+     // record whether RDS thread exit
+     private boolean mIsRdsThreadExit = false;
++    // Signal info (written by the RDS thread, read on any thread)
++    private volatile int mRssi = RSSI_UNKNOWN;
++    // >0 stereo, 0 mono, <0 unknown
++    private volatile int mStereo = -1;
++    private volatile int mPty = 0;
++    private volatile String mRdsClock = "";
++    // Station the signal info belongs to
++    private int mSignalInfoStation = -1;
++    // RDS clock: wall time it carried (station local, as UTC millis) and when it arrived
++    private long mRdsClockMillis = 0;
++    private long mRdsClockReceived = 0;
++    private int mRdsClockOffsetMin = 0;
++    private boolean mSignalChanged = false;
++    private final Object mSignalLock = new Object();
++    // Polls RSSI/stereo and ticks the RDS clock while FM is playing
++    private Thread mSignalThread = null;
++    private volatile boolean mIsSignalThreadExit = false;
+ 
+     // State variables
+     // Record whether FM is in native scan state
+@@ -731,6 +754,8 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
+         mPowerStatus = POWER_UP;
+         // need mute after power up
+         setMute(true);
++        // Power-up leaves the chip on its default input; pick the one matching the headset
++        applyAntenna();
+ 
+         return (mPowerStatus == POWER_UP);
+     }
+@@ -745,6 +770,7 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
+         if (isRdsSupported()) {
+             startRdsThread();
+         }
++        startSignalThread();
+ 
+         if (!mWakeLock.isHeld()) {
+             mWakeLock.acquire();
+@@ -800,6 +826,7 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
+             if (isRdsSupported()) {
+                 stopRdsThread();
+             }
++            stopSignalThread();
+             releaseWakeLock();
+             // Remove the notification in the title bar.
+             removeNotification();
+@@ -811,6 +838,7 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
+         if (isRdsSupported()) {
+             stopRdsThread();
+         }
++        stopSignalThread();
+         releaseWakeLock();
+         // Remove the notification in the title bar.
+         removeNotification();
+@@ -1015,6 +1043,27 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
+         return mPsString;
+     }
+ 
++    /**
++     * Get signal strength, stereo, programme type and RDS clock
++     *
++     * @return bundle with FmListener.KEY_RSSI/KEY_STEREO/KEY_PTY/KEY_RDS_CLOCK
++     */
++    public Bundle getSignalInfo() {
++        synchronized (mSignalLock) {
++            return buildSignalInfoBundle();
++        }
++    }
++
++    private Bundle buildSignalInfoBundle() {
++        Bundle bundle = new Bundle(5);
++        bundle.putInt(FmListener.CALLBACK_FLAG, FmListener.LISTEN_SIGNAL_INFO_CHANGED);
++        bundle.putInt(FmListener.KEY_RSSI, mRssi);
++        bundle.putInt(FmListener.KEY_STEREO, mStereo);
++        bundle.putInt(FmListener.KEY_PTY, mPty);
++        bundle.putString(FmListener.KEY_RDS_CLOCK, mRdsClock);
++        return bundle;
++    }
++
+     /**
+      * Get RT information
+      *
+@@ -1183,6 +1232,21 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
+      *
+      * @return (0, success; 1 failed; 2 not support)
+      */
++    /**
++     * With built-in antenna support, use the headset cable as antenna when a
++     * headset is plugged in and the short (internal) antenna otherwise.
++     * Runs on the service handler thread; the chip must be powered up.
++     */
++    private void applyAntenna() {
++        if (!FmUtils.hasBuiltInFmAntennaSupport() || mPowerStatus != POWER_UP) {
++            return;
++        }
++        int antenna = isHeadSetIn() ? 0 : 1;
++        int ret = switchAntenna(antenna);
++        Log.d(TAG, "applyAntenna: " + (antenna == 0 ? "headset (long)" : "internal (short)")
++                + " ret=" + ret);
++    }
++
+     private int switchAntenna(int antenna) {
+         // if fm not powerup, switchAntenna will flag whether has earphone
+         int ret = FmNative.switchAntenna(antenna);
+@@ -1603,6 +1667,7 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
+         if (isRdsSupported()) {
+             stopRdsThread();
+         }
++        stopSignalThread();
+         unregisterFmBroadcastReceiver();
+         unregisterSdcardListener();
+         abandonAudioFocus();
+@@ -1690,6 +1755,7 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
+                     if (iRdsEvents != 0) {
+                         Log.d(TAG, "startRdsThread, is rds events: " + iRdsEvents);
+                     }
++                    updateSignalInfo(iRdsEvents);
+ 
+                     if (RDS_EVENT_PROGRAMNAME == (RDS_EVENT_PROGRAMNAME & iRdsEvents)) {
+                         byte[] bytePS = FmNative.getPs();
+@@ -1772,6 +1838,156 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
+         mRdsThread.start();
+     }
+ 
++    /**
++     * Take PTY and clock from the last RDS read. Runs on the RDS thread,
++     * which blocks in readRds() while a station sends no RDS.
++     *
++     * @param rdsEvents event bits returned by FmNative.readRds()
++     */
++    private void updateSignalInfo(int rdsEvents) {
++        if (rdsEvents == 0) {
++            return;
++        }
++        int[] info = FmNative.getRdsInfo();
++        if (info == null || info.length < 8) {
++            return;
++        }
++        synchronized (mSignalLock) {
++            if (mSignalInfoStation != mCurrentStation) {
++                return; // signal thread resets on station change first
++            }
++            int pty = info[0] & 0x1f;
++            if (pty != mPty) {
++                mPty = pty;
++                mSignalChanged = true;
++            }
++            if ((rdsEvents & (RDS_EVENT_UTCDATETIME | RDS_EVENT_LOCDATETIME)) != 0) {
++                Log.d(TAG, "RDS CT raw: " + Arrays.toString(info));
++                setRdsClock(info);
++            }
++        }
++    }
++
++    /**
++     * Once a second: reset on station change, tick the RDS clock, read
++     * RSSI and stereo, and tell the activity if anything changed.
++     */
++    private void pollSignalInfo() {
++        Bundle notify = null;
++        synchronized (mSignalLock) {
++            if (mSignalInfoStation != mCurrentStation) {
++                mSignalInfoStation = mCurrentStation;
++                mPty = 0;
++                mRdsClock = "";
++                mRdsClockMillis = 0;
++                mRssi = RSSI_UNKNOWN;
++                mStereo = -1;
++                mSignalChanged = true;
++            }
++            String clock = formatRdsClock();
++            if (!clock.equals(mRdsClock)) {
++                mRdsClock = clock;
++                mSignalChanged = true;
++            }
++        }
++        // Not during seek/scan: they retune the chip and hold the driver
++        if (mPowerStatus == POWER_UP && !mIsScanning && !mIsSeeking) {
++            int rssi = FmNative.readRssi();
++            int stereo = FmNative.readStereo();
++            if (rssi == -1000) {
++                rssi = RSSI_UNKNOWN;
++            }
++            synchronized (mSignalLock) {
++                if (rssi != mRssi || stereo != mStereo) {
++                    mRssi = rssi;
++                    mStereo = stereo;
++                    mSignalChanged = true;
++                }
++            }
++        }
++        synchronized (mSignalLock) {
++            if (mSignalChanged) {
++                mSignalChanged = false;
++                notify = buildSignalInfoBundle();
++            }
++        }
++        if (notify != null) {
++            notifyActivityStateChanged(notify);
++        }
++    }
++
++    private void startSignalThread() {
++        if (mSignalThread != null) {
++            return;
++        }
++        mIsSignalThreadExit = false;
++        mSignalThread = new Thread("FmSignal") {
++            public void run() {
++                while (!mIsSignalThreadExit) {
++                    pollSignalInfo();
++                    try {
++                        Thread.sleep(1000);
++                    } catch (InterruptedException e) {
++                        break;
++                    }
++                }
++            }
++        };
++        mSignalThread.start();
++    }
++
++    private void stopSignalThread() {
++        if (mSignalThread != null) {
++            mIsSignalThreadExit = true;
++            mSignalThread.interrupt();
++            mSignalThread = null;
++        }
++        synchronized (mSignalLock) {
++            mSignalInfoStation = -1;
++            mRssi = RSSI_UNKNOWN;
++            mStereo = -1;
++        }
++    }
++
++    /**
++     * Store an RDS clock time (group 4A). The fields are UTC plus a local
++     * offset in half hours; keep the station's local time.
++     */
++    private void setRdsClock(int[] info) {
++        int year = info[1], month = info[2], day = info[3];
++        int hour = info[4], minute = info[5];
++        int offsetMin = (info[7] & 0x1f) * 30 * (info[6] != 0 ? -1 : 1);
++        if (year < 2000 || year > 2099 || month < 1 || month > 12 || day < 1 || day > 31
++                || hour > 23 || minute > 59) {
++            Log.w(TAG, "setRdsClock, ignoring invalid CT " + Arrays.toString(info));
++            return;
++        }
++        java.util.Calendar cal = java.util.Calendar.getInstance(
++                java.util.TimeZone.getTimeZone("UTC"));
++        cal.clear();
++        cal.set(year, month - 1, day, hour, minute, 0);
++        mRdsClockMillis = cal.getTimeInMillis();
++        mRdsClockReceived = android.os.SystemClock.elapsedRealtime();
++        mRdsClockOffsetMin = offsetMin;
++    }
++
++    /**
++     * Station local time, advanced since the last CT group so it keeps ticking
++     * between the once-a-minute broadcasts. Empty if no CT seen on this station.
++     */
++    private String formatRdsClock() {
++        if (mRdsClockMillis == 0) {
++            return "";
++        }
++        long now = mRdsClockMillis
++                + (android.os.SystemClock.elapsedRealtime() - mRdsClockReceived);
++        java.text.DateFormat fmt = android.text.format.DateFormat.getTimeFormat(mContext);
++        java.util.TimeZone tz = java.util.TimeZone.getTimeZone("UTC");
++        tz.setRawOffset(mRdsClockOffsetMin * 60 * 1000);
++        fmt.setTimeZone(tz);
++        return fmt.format(new java.util.Date(now));
++    }
++
+     /**
+      * Stop RDS thread to stop listen station RDS change
+      */
+@@ -2591,6 +2807,8 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
+                 case FmListener.MSGID_SWITCH_ANTENNA:
+                     bundle = msg.getData();
+                     int value = bundle.getInt(FmListener.SWITCH_ANTENNA_VALUE);
++                    // Upstream only updated the UI here and never told the chip
++                    applyAntenna();
+ 
+                     // if ear phone insert, need dismiss plugin earphone
+                     // dialog
+diff --git a/src/com/android/fmradio/FmUtils.java b/src/com/android/fmradio/FmUtils.java
+index 48be4a1..c889f8e 100644
+--- a/src/com/android/fmradio/FmUtils.java
++++ b/src/com/android/fmradio/FmUtils.java
+@@ -73,6 +73,14 @@ public class FmUtils {
+      * @return true if the frequency is in the valid scale, otherwise return
+      *         false
+      */
++    public static int getLowestStation() {
++        return LOWEST_STATION;
++    }
++
++    public static int getHighestStation() {
++        return HIGHEST_STATION;
++    }
++
+     public static boolean isValidStation(int station) {
+         boolean isValid = (station >= LOWEST_STATION && station <= HIGHEST_STATION);
+         return isValid;
+@@ -292,6 +300,9 @@ public class FmUtils {
+     }
+ 
+     public static boolean hasBuiltInFmAntennaSupport() {
+-        return SystemProperties.get("ro.vendor.builtin_fm_antenna_support").equals("1");
++        // ro.fm.short_ana_sup also enables the native antenna switch, and unlike the
++        // ro.vendor.* prop it is readable by the app under Treble SELinux.
++        return SystemProperties.get("ro.vendor.builtin_fm_antenna_support").equals("1")
++                || SystemProperties.getInt("ro.fm.short_ana_sup", 0) == 1;
+     }
+ }
+diff --git a/src/com/android/fmradio/views/FmScroller.java b/src/com/android/fmradio/views/FmScroller.java
+index 91dfdc6..0e694f0 100644
+--- a/src/com/android/fmradio/views/FmScroller.java
++++ b/src/com/android/fmradio/views/FmScroller.java
+@@ -1103,6 +1103,9 @@ public class FmScroller extends FrameLayout {
+ 
+         private TextView mStationRdsText;
+ 
++        // Signal/RDS info, right-aligned on the station name line
++        private TextView mStationInfoText;
++
+         /*
+          * The five control buttons view(previous, next, increase,
+          * decrease, favorite) and stop button
+@@ -1136,6 +1139,7 @@ public class FmScroller extends FrameLayout {
+             mFmDescriptionText = (TextView) findViewById(R.id.text_fm);
+             mStationNameText = (TextView) findViewById(R.id.station_name);
+             mStationRdsText = (TextView) findViewById(R.id.station_rds);
++            mStationInfoText = (TextView) findViewById(R.id.station_info);
+             mControlView = findViewById(R.id.rl_imgbtnpart);
+             mPlayButtonView = findViewById(R.id.play_button_container);
+ 
+@@ -1544,6 +1548,20 @@ public class FmScroller extends FrameLayout {
+             }
+         }
+ 
++        /**
++         * Keep the info line level with the station name (roughly baseline
++         * aligned) as the header resizes.
++         */
++        private void alignStationInfo() {
++            if (mStationInfoText == null) {
++                return;
++            }
++            float delta = mStationNameText.getTextSize() - mStationInfoText.getTextSize();
++            int top = mStationNameText.getPaddingTop() + (int) Math.max(0, delta * 0.85f);
++            mStationInfoText.setPadding(mStationInfoText.getPaddingLeft(), top,
++                    mStationInfoText.getPaddingRight(), mStationInfoText.getPaddingBottom());
++        }
++
+         private void setNewTypefaceForFrequencyText() {
+             boolean needBold = (mSecondTargetHeight == getHeaderHeight());
+             mFrequencyText.setTypeface(needBold ? Typeface.SANS_SERIF : mDefaultFrequencyTypeface);
+@@ -1552,6 +1570,9 @@ public class FmScroller extends FrameLayout {
+         private float setNewPadding(TextView current, float newMargin) {
+             current.setPadding(current.getPaddingLeft(), (int) (newMargin),
+                     current.getPaddingRight(), current.getPaddingBottom());
++            if (current == mStationNameText) {
++                alignStationInfo();
++            }
+             float nextLayoutPadding = newMargin + current.getTextSize();
+             return nextLayoutPadding;
+         }
